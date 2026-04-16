@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>DIT Pro: 竖拍变宽全流程模拟器 v3.7 (修复版)</title>
+    <style>
+        :root { --arri: #d4af37; --sony: #0076d6; --red: #ff3b30; --bg: #050505; --panel: #121212; --text: #f0f0f0; }
+        body { font-family: 'SF Pro Display', -apple-system, sans-serif; background: var(--bg); color: var(--text); margin: 0; display: flex; height: 100vh; overflow: hidden; }
+        
+        .sidebar { width: 380px; background: var(--panel); border-right: 1px solid #222; padding: 25px; overflow-y: auto; box-shadow: 10px 0 30px rgba(0,0,0,0.7); z-index: 100; }
+        h1 { font-size: 16px; color: var(--arri); margin-bottom: 25px; letter-spacing: 2px; border-bottom: 1px solid #333; padding-bottom: 10px; font-weight: 800; text-transform: uppercase; }
+        
+        .control-group { margin-bottom: 22px; }
+        label { display: block; font-size: 11px; color: #777; margin-bottom: 8px; text-transform: uppercase; font-weight: 600; }
+        select, input { width: 100%; padding: 12px; background: #1a1a1a; border: 1px solid #333; color: #fff; border-radius: 4px; outline: none; transition: 0.2s; font-size: 13px; box-sizing: border-box; }
+        select:focus { border-color: var(--arri); }
+
+        .btn-group { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+        .ratio-btn { padding: 10px; background: #222; border: 1px solid #333; color: #aaa; cursor: pointer; font-size: 12px; border-radius: 4px; transition: 0.2s; }
+        .ratio-btn.active { background: var(--arri); color: #000; font-weight: bold; border-color: var(--arri); }
+
+        .preview-area { flex: 1; display: flex; align-items: center; justify-content: center; position: relative; padding: 40px; background: #000; }
+        .data-overlay { position: absolute; bottom: 30px; left: 30px; background: rgba(0,0,0,0.9); padding: 20px; border-radius: 4px; font-family: monospace; font-size: 12px; border-left: 4px solid var(--arri); line-height: 1.6; pointer-events: none; }
+        
+        .legend { position: absolute; top: 30px; right: 30px; font-size: 11px; color: #888; background: rgba(0,0,0,0.8); padding: 12px; border-radius: 4px; }
+        .legend div { margin-bottom: 6px; display: flex; align-items: center; }
+        .dot { display: inline-block; width: 8px; height: 8px; margin-right: 10px; }
+
+        svg { width: 95%; height: 95%; }
+        .pixel-label { font-family: monospace; font-weight: bold; paint-order: stroke; stroke: #000; stroke-width: 4px; stroke-linecap: round; stroke-linejoin: round; }
+    </style>
+</head>
+<body>
+
+<div class="sidebar">
+    <h1>DIT SENSOR VISUALIZER <span style="font-size: 10px; color: #555;">v3.7</span></h1>
+    
+    <div class="control-group">
+        <label>摄影机机身 / 模式</label>
+        <select id="camSelect" onchange="update()">
+            <optgroup label="SONY">
+                <option value="V2_OG">VENICE 2 - 8.6K Open Gate (3:2)</option>
+                <option value="V2_4K">VENICE 2 - 4K 6:5 Anamorphic</option>
+            </optgroup>
+            <optgroup label="ARRI">
+                <option value="A35_OG">ALEXA 35 - 4.6K Open Gate (3:2)</option>
+                <option value="LF_OG">ALEXA Mini LF - 4.5K Open Gate (LF)</option>
+            </optgroup>
+            <optgroup label="RED">
+                <option value="RED_VR">V-RAPTOR XL - 8K Open Gate (17:9)</option>
+            </optgroup>
+        </select>
+    </div>
+
+    <div class="control-group">
+        <label>变形挤压倍率 (Squeeze)</label>
+        <select id="squeezeSelect" onchange="update()">
+            <option value="2.0">2.0x (Standard)</option>
+            <option value="1.8">1.8x (Cooke)</option>
+            <option value="1.5">1.5x (Technovision)</option>
+            <option value="1.33">1.33x</option>
+        </select>
+    </div>
+
+    <div class="control-group">
+        <label>目标画框比例 (ACTIVE FRAME)</label>
+        <div class="btn-group">
+            <button class="ratio-btn" onclick="setRatio(2.39)">2.39:1</button>
+            <button class="ratio-btn" onclick="setRatio(1.85)">1.85:1</button>
+            <button class="ratio-btn" onclick="setRatio(1.778)">16:9</button>
+            <button class="ratio-btn active" onclick="setRatio(0.5625)">9:16 (Vertical)</button>
+        </div>
+        <input type="number" id="customRatio" placeholder="自定义比例" step="0.01" oninput="update()" style="margin-top:10px;">
+    </div>
+
+    <div class="data-overlay" id="dataInfo"></div>
+</div>
+
+<div class="preview-area">
+    <div class="legend">
+        <div><span class="dot" style="background:#333"></span>物理传感器区域</div>
+        <div><span class="dot" style="border:1px dashed #00ff00"></span>竖拍记录区 (REC)</div>
+        <div><span class="dot" style="border:1.5px solid #00aaff"></span>还原视野 (FOV)</div>
+        <div><span class="dot" style="background:rgba(255,59,48,0.2); border:2px solid var(--red)"></span>最终构图画框 (ACTIVE)</div>
+    </div>
+
+    <svg id="svgRoot" viewBox="0 0 1000 600">
+        <defs>
+            <clipPath id="recClip"><rect id="clipRect" /></clipPath>
+        </defs>
+
+        <rect id="sensorRect" fill="#111" stroke="#333" />
+
+        <g clip-path="url(#recClip)">
+            <g id="squeezeGroup">
+                <image id="refImg" href="ref.jpg" preserveAspectRatio="xMidYMid slice" />
+            </g>
+        </g>
+
+        <path id="dimmer" fill="rgba(0,0,0,0.7)" fill-rule="evenodd" />
+
+        <rect id="recRect" fill="none" stroke="#00ff00" stroke-width="1.5" stroke-dasharray="6,4" />
+        <text id="recLabel" class="pixel-label" fill="#00ff00" font-size="12" text-anchor="middle"></text>
+
+        <rect id="fovRect" fill="none" stroke="#00aaff" stroke-width="1.5" />
+        <text id="fovLabel" class="pixel-label" fill="#00aaff" font-size="13" text-anchor="middle"></text>
+
+        <rect id="frameRect" fill="none" stroke="var(--red)" stroke-width="3" />
+        <text id="frameLabel" class="pixel-label" fill="var(--red)" font-size="20" text-anchor="middle"></text>
+    </svg>
+</div>
+
+<script>
+    const cameras = {
+        'A35_OG': { w: 4608, h: 3164 },
+        'LF_OG':  { w: 4448, h: 3096 },
+        'V2_OG':  { w: 8640, h: 5760 },
+        'V2_4K':  { w: 4096, h: 3432 },
+        'RED_VR': { w: 8192, h: 4320 }
+    };
+
+    let activeRatio = 0.5625;
+
+    function setRatio(r) {
+        activeRatio = r;
+        document.querySelectorAll('.ratio-btn').forEach(b => b.classList.remove('active'));
+        if(event && event.currentTarget.classList.contains('ratio-btn')) {
+            event.currentTarget.classList.add('active');
+        }
+        document.getElementById('customRatio').value = '';
+        update();
+    }
+
+    function update() {
+        const cam = cameras[document.getElementById('camSelect').value];
+        const squeeze = parseFloat(document.getElementById('squeezeSelect').value);
+        const customR = parseFloat(document.getElementById('customRatio').value);
+        const targetRatio = customR > 0 ? customR : activeRatio;
+
+        const maxW = 850, maxH = 500;
+        const totalFovW = cam.h * squeeze;
+        const scale = Math.min(maxW / Math.max(cam.w, totalFovW), maxH / cam.w);
+
+        // 1. 传感器
+        const sW = cam.w * scale, sH = cam.h * scale, sX = 500 - sW/2, sY = 300 - sH/2;
+        const sr = document.getElementById('sensorRect');
+        sr.setAttribute('x', sX); sr.setAttribute('y', sY); sr.setAttribute('width', sW); sr.setAttribute('height', sH);
+
+        // 2. 记录区
+        const rW = cam.h * scale, rH = cam.w * scale, rX = 500 - rW/2, rY = 300 - rH/2;
+        document.getElementById('recRect').setAttribute('x', rX);
+        document.getElementById('recRect').setAttribute('y', rY);
+        document.getElementById('recRect').setAttribute('width', rW);
+        document.getElementById('recRect').setAttribute('height', rH);
+        document.getElementById('clipRect').setAttribute('x', rX);
+        document.getElementById('clipRect').setAttribute('y', rY);
+        document.getElementById('clipRect').setAttribute('width', rW);
+        document.getElementById('clipRect').setAttribute('height', rH);
+        document.getElementById('recLabel').setAttribute('x', 500);
+        document.getElementById('recLabel').setAttribute('y', rY - 8);
+        document.getElementById('recLabel').textContent = `REC: ${cam.h}x${cam.w}`;
+
+        // 3. 还原视野
+        const fW = rW * squeeze, fH = rH, fX = 500 - fW/2, fY = 300 - fH/2;
+        document.getElementById('fovRect').setAttribute('x', fX);
+        document.getElementById('fovRect').setAttribute('y', fY);
+        document.getElementById('fovRect').setAttribute('width', fW);
+        document.getElementById('fovRect').setAttribute('height', fH);
+        document.getElementById('fovLabel').setAttribute('x', 500);
+        document.getElementById('fovLabel').setAttribute('y', fY - 10);
+        document.getElementById('fovLabel').textContent = `FOV: ${Math.round(cam.h * squeeze)}x${cam.w}`;
+
+        // 4. 图片变换修复逻辑
+        const img = document.getElementById('refImg');
+        const sg = document.getElementById('squeezeGroup');
+        img.setAttribute('x', fX); img.setAttribute('y', fY);
+        img.setAttribute('width', fW); img.setAttribute('height', fH);
+        // 通过 group 统一水平压缩， translate 的偏移量根据 squeeze 动态补偿以保持中轴对齐
+        sg.setAttribute('transform', `scale(${1/squeeze}, 1) translate(${(squeeze-1)*500}, 0)`);
+
+        // 5. 活动画框
+        let fw, fh;
+        const currentFovRatio = fW / fH;
+        if (targetRatio > currentFovRatio) { fw = fW; fh = fW / targetRatio; } 
+        else { fh = fH; fw = fH * targetRatio; }
+        const frX = 500 - fw/2, frY = 300 - fh/2;
+        document.getElementById('frameRect').setAttribute('x', frX);
+        document.getElementById('frameRect').setAttribute('y', frY);
+        document.getElementById('frameRect').setAttribute('width', fw);
+        document.getElementById('frameRect').setAttribute('height', fh);
+        const frl = document.getElementById('frameLabel');
+        frl.setAttribute('x', 500); frl.setAttribute('y', frY + fh + 25);
+        frl.textContent = `${Math.round(fw/scale)} x ${Math.round(fh/scale)}`;
+
+        // 6. 遮罩路径修复：标准的顺时针外框 + 逆时针内框
+        const d = `M 0 0 H 1000 V 600 H 0 Z M ${frX} ${frY} H ${frX+fw} V ${frY+fh} H ${frX} Z`;
+        document.getElementById('dimmer').setAttribute('d', d);
+
+        // 7. 面板数据
+        document.getElementById('dataInfo').innerHTML = `
+            <b style="color:var(--arri)">CAMERA DATA</b><br>
+            Body: ${document.getElementById('camSelect').value.split('_')[0]}<br>
+            Squeeze: ${squeeze}x<br>
+            <br>
+            <b style="color:var(--red)">ACTIVE RESOLUTION</b><br>
+            <span style="font-size:16px;">${Math.round(fw/scale)} x ${Math.round(fh/scale)}</span>
+        `;
+    }
+
+    update();
+</script>
+</body>
+</html>
